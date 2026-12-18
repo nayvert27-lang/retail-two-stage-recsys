@@ -1,0 +1,103 @@
+# Single source of truth for hyperparameters. Later pipeline steps add
+# sections (two_tower, rqvae, reranker, ...); unknown keys are rejected.
+seed: 42
+artifacts_dir: artifacts
+
+data:
+  source: synthetic            # synthetic | retailrocket
+  raw_dir: artifacts/data/raw  # where the RetailRocket CSVs live (source=retailrocket)
+  processed_dir: artifacts/data/processed
+
+synthetic:
+  start_date: "2024-01-01"
+  n_users: 5000
+  n_items: 2000
+  n_parent_categories: 8
+  n_categories: 40
+  n_days: 90
+  latent_dim: 16
+  mean_events_per_user: 40.0   # for a user active the whole horizon
+  max_taste_categories: 3      # each user prefers 1..N categories
+  affinity_scale: 6.0          # sharpness of the user-item cosine signal
+  popularity_skew: 0.8         # Zipf exponent of item popularity
+  popularity_weight: 1.0       # weight of log-popularity in the sampling logit
+  late_user_frac: 0.3          # share of users that join after day 0
+  late_item_frac: 0.2          # share of items launched after day 0 (cold items)
+
+split:
+  val_days: 14
+  test_days: 14
+  # Events that count as "relevant" in val/test targets.
+  positive_events: [view, cart, purchase]
+  # false: items a user already interacted with still count as relevant (repeat
+  # purchases are a core retail scenario). true: evaluate "new item" discovery only.
+  exclude_seen: false
+
+features:
+  windows_days: [7, 30]
+  half_life_days: 14.0         # time decay for category affinity
+  event_weights:
+    view: 1.0
+    cart: 3.0
+    purchase: 5.0
+
+two_tower:
+  embed_dim: 64
+  id_dim: 64
+  cat_dim: 16
+  hidden_dim: 128
+  history_len: 20
+  batch_size: 1024             # in-batch negatives: every other positive in the batch
+  epochs: 6
+  lr: 0.002
+  weight_decay: 0.000001
+  temperature: 0.07
+  logq_correction: true        # subtract log sampling prob (Yi et al. 2019)
+  id_dropout: 0.2
+  eval_ks: [50, 100]
+  device: cpu                  # cpu | cuda | mps | auto
+
+index:
+  hnsw_m: 32
+  hnsw_ef_construction: 200
+  hnsw_ef_search: 128
+  ivf_nlist: 32
+  ivf_nprobe: 8
+  n_latency_queries: 500
+
+rqvae:
+  n_levels: 3
+  codebook_size: 256
+  latent_dim: 32
+  hidden_dim: 128
+  beta: 0.25                   # commitment loss weight
+  epochs: 300
+  batch_size: 256
+  lr: 0.001
+  kmeans_iters: 25
+  dead_code_every: 10          # epochs between dead-code resets, 0 = off
+  device: cpu
+
+reranker:
+  backend: catboost            # catboost (YetiRank) | lightgbm (lambdarank)
+  n_candidates: 100
+  holdout_frac: 0.2            # val users held out for early stopping
+  use_semantic_ids: true
+  train_ablation: true         # also train a no-Semantic-ID model for the benchmark
+  iterations: 400
+  depth: 6
+  learning_rate: 0.08
+  early_stopping_rounds: 50
+  loss: YetiRank
+  num_leaves: 63               # lightgbm only
+  thread_count: -1
+
+evaluate:
+  k: 10
+  bootstrap_samples: 1000
+  results_path: results.md
+
+mlflow:
+  enabled: true
+  tracking_uri: sqlite:///artifacts/mlflow.db
+  experiment: recsys-semantic-ids
